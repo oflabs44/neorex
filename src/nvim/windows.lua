@@ -562,6 +562,16 @@ api.nvim_create_autocmd('WinClosed', {
   end,
 })
 
+-- ui2 attaches only when a UI is there, and Neovim started headless: a
+-- config that enabled it got nothing. Enable it again, with its settings.
+local ui2 = package.loaded['vim._core.ui2']
+if ui2 and ui2.cfg and ui2.cfg.enable ~= false and not ui2.msg then
+  -- enabling resets 'cmdheight': keep the one the config set
+  local cmdheight = vim.o.cmdheight
+  ui2.enable()
+  vim.o.cmdheight = cmdheight
+end
+
 local first = api.nvim_get_current_win()
 M.adopt(first, cols, rows)
 schedule_report()
