@@ -165,6 +165,13 @@ function M.adopt(win, w, h)
   sizes[win] = { w, h }
 end
 
+--- Moves focus to the nearest Rex pane `dir` ('left', 'right', 'up' or
+--- 'down'), a Neovim window or not, as Rex lays them out.
+function M.focus(dir)
+  vim.validate('dir', dir, function(d) return vim.list_contains({ 'left', 'right', 'up', 'down' }, d) end)
+  vim.rpcnotify(chan, 'neorex_focus_direction', dir)
+end
+
 --- Closes `win`, whose pane went away. Unsaved changes stay in its buffer.
 function M.close(win)
   if api.nvim_win_is_valid(win) then pcall(api.nvim_win_close, win, true) end

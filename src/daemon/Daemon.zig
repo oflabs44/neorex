@@ -373,6 +373,7 @@ fn onNvim(self: *Daemon) !void {
                 .resize => |rz| try self.onResize(rz),
                 .title => |t| try self.titles.set(self.gpa, t),
                 .cmdheight => |rows| try self.onCmdheight(rows),
+                .focus_direction => |d| try self.rex_session.focusDirection(@tagName(d)),
             };
         },
         .request => |r| try self.nvim_session.client.respondError(r.id, "neorex serves no requests"),

@@ -16,6 +16,7 @@ const Request = union(enum) {
     new_layer: u32, // pane
     focus_block,
     resize_pane,
+    focus_direction,
     view,
     disown_block,
     close_block,
@@ -151,6 +152,12 @@ pub fn closeBlock(self: *Session, block: []const u8) !void {
     try self.request(.close_block, "block.close", .{ .session_id = self.session_id, .block_id = block });
 }
 
+/// Moves Rex's focus to the nearest block `direction` of the focused one.
+pub fn focusDirection(self: *Session, direction: []const u8) !void {
+    if (self.conn == .closed) return;
+    try self.request(.focus_direction, "session.focus_direction", .{ .session_id = self.session_id, .direction = direction });
+}
+
 /// Closes a floating layer we made.
 pub fn closeLayer(self: *Session, layer: []const u8) !void {
     try self.request(.close_layer, "session.close_layer", .{ .session_id = self.session_id, .layer_id = layer });
@@ -224,7 +231,7 @@ pub fn onResponse(self: *Session, res: Client.Response) !?Update {
         .attach => try self.onAttachResult(res.result),
         .set_window_label => self.onSetWindowLabelResult(res.result),
         .resize_layer => |pane| return .{ .layer_resized = pane },
-        .disown_block, .close_block, .close_layer, .resize_terminal, .set_block_label, .resize_pane => {},
+        .focus_direction, .disown_block, .close_block, .close_layer, .resize_terminal, .set_block_label, .resize_pane => {},
     }
     return null;
 }

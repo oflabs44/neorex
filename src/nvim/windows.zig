@@ -89,7 +89,11 @@ pub const Note = union(enum) {
     title: Title,
     /// 'cmdheight': the rows each pane keeps for the command line.
     cmdheight: u32,
+    /// Move Rex's focus this way, to any pane: `neorex.focus()`.
+    focus_direction: Direction,
 };
+
+pub const Direction = enum { left, right, up, down };
 
 pub const Title = struct {
     win: i64,
@@ -147,6 +151,8 @@ pub fn parseNote(method: []const u8, params: *msgpack.Decoder) !?Note {
         .title
     else if (std.mem.eql(u8, method, "neorex_cmdheight"))
         .cmdheight
+    else if (std.mem.eql(u8, method, "neorex_focus_direction"))
+        .focus_direction
     else
         return null;
     const want: u32 = switch (tag) {
@@ -156,8 +162,9 @@ pub fn parseNote(method: []const u8, params: *msgpack.Decoder) !?Note {
         else => 1,
     };
     if (try msgpack.expectArray(params) < want) return error.BadMessage;
-    // the one note that isn't about a window
+    // the notes that aren't about a window
     if (tag == .cmdheight) return .{ .cmdheight = std.math.cast(u32, try msgpack.expectInt(params)) orelse return error.BadMessage };
+    if (tag == .focus_direction) return .{ .focus_direction = std.meta.stringToEnum(Direction, try msgpack.expectStr(params)) orelse return error.BadMessage };
     const win = try msgpack.expectHandle(params);
     return switch (tag) {
         .current => .{ .current = win },
@@ -171,7 +178,7 @@ pub fn parseNote(method: []const u8, params: *msgpack.Decoder) !?Note {
             .cols = std.math.cast(i32, try msgpack.expectInt(params)) orelse return error.BadMessage,
             .rows = std.math.cast(i32, try msgpack.expectInt(params)) orelse return error.BadMessage,
         } },
-        .cmdheight => unreachable,
+        .cmdheight, .focus_direction => unreachable,
         .split => .{ .split = .{
             .win = win,
             .side_by_side = try msgpack.expectBool(params),
