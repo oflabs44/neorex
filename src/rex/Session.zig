@@ -25,10 +25,14 @@ const Request = union(enum) {
     resize_terminal,
     set_block_label,
     set_window_label,
+    set_layer_state,
 };
 
 /// Sent, not answered yet.
 const Pending = struct { id: u64, req: Request };
+
+/// Our changes of one kind in flight, and the revision the last landed at.
+const Landing = struct { in_flight: u32 = 0, applied_rev: i64 = 0 };
 
 gpa: Allocator,
 client: *Client,
@@ -57,7 +61,10 @@ window: ?[43]u8 = null,
 
 /// Our changes to the window's label: in flight, and the revision the last
 /// one landed at. Views from before then still show the old label.
-window_label: struct { in_flight: u32 = 0, applied_rev: i64 = 0 } = .{},
+window_label: Landing = .{},
+
+/// Our changes to floating layers' states, the same way.
+layer_state: Landing = .{},
 
 /// A focus change from the same view as a `layout` update, sent after it.
 queued_focus: ?[]const u8 = null,
@@ -198,6 +205,18 @@ pub fn windowLabelLanding(self: *const Session) bool {
     return self.window_label.in_flight > 0 or self.view.rev < self.window_label.applied_rev;
 }
 
+/// Minimizes floating layer `layer`, or returns it to normal.
+pub fn setLayerState(self: *Session, layer: []const u8, minimized: bool) !void {
+    if (self.conn == .closed) return;
+    try self.request(.set_layer_state, "session.set_layer_state", .{ .session_id = self.session_id, .layer_id = layer, .state = if (minimized) "minimized" else "normal" });
+    self.layer_state.in_flight += 1;
+}
+
+/// A view may still show a layer's state from before our last change.
+pub fn layerStateLanding(self: *const Session) bool {
+    return self.layer_state.in_flight > 0 or self.view.rev < self.layer_state.applied_rev;
+}
+
 /// Asks for a floating layer at `bounds` in our window, holding `layout`.
 pub fn newLayer(self: *Session, pane_id: u32, bounds: [4]f64, layout: anytype) !void {
     if (self.window) |*w| {
@@ -229,7 +248,8 @@ pub fn onResponse(self: *Session, res: Client.Response) !?Update {
         .view => return try self.onViewResult(res.result),
         .focus_block => try self.onFocusBlockResult(res.result),
         .attach => try self.onAttachResult(res.result),
-        .set_window_label => self.onSetWindowLabelResult(res.result),
+        .set_window_label => landed(&self.window_label, res.result),
+        .set_layer_state => landed(&self.layer_state, res.result),
         .resize_layer => |pane| return .{ .layer_resized = pane },
         .focus_direction, .disown_block, .close_block, .close_layer, .resize_terminal, .set_block_label, .resize_pane => {},
     }
@@ -310,12 +330,12 @@ fn newBlockId(ok: std.json.Value) ?[]const u8 {
     return Client.str(block_ids.array.items[0]);
 }
 
-/// Records the revision our label change landed at.
-fn onSetWindowLabelResult(self: *Session, result: Client.Result) void {
-    self.window_label.in_flight -|= 1;
+/// Records the revision our change landed at.
+fn landed(l: *Landing, result: Client.Result) void {
+    l.in_flight -|= 1;
     if (result == .ok) {
         const rev = Client.getInt(result.ok, "revision") orelse 0;
-        if (rev > self.window_label.applied_rev) self.window_label.applied_rev = rev;
+        if (rev > l.applied_rev) l.applied_rev = rev;
     }
 }
 

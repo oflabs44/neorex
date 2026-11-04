@@ -374,6 +374,13 @@ fn onNvim(self: *Daemon) !void {
                 .title => |t| try self.titles.set(self.gpa, t),
                 .cmdheight => |rows| try self.onCmdheight(rows),
                 .focus_direction => |d| try self.rex_session.focusDirection(@tagName(d)),
+                .picker_hidden => |win| if (self.layerOfWin(win)) |p| {
+                    p.layer.?.picker = .hidden;
+                },
+                .picker_unhidden => for (self.panes.list.items) |*p| if (p.layer) |*l| if (l.picker == .hidden) {
+                    l.picker = .unhiding;
+                },
+                .picker_gone => try self.onPickerGone(),
             };
         },
         .request => |r| try self.nvim_session.client.respondError(r.id, "neorex serves no requests"),
@@ -688,7 +695,7 @@ fn readLayout(self: *Daemon, wins: []const std.json.Value) !void {
     for (wins) |w| {
         var blocks = try rex.layout.readWindow(self.gpa, w);
         defer blocks.deinit(self.gpa);
-        for (blocks.floating.items) |f| self.onLayerBounds(f.block, f.rect);
+        for (blocks.floating.items) |f| try self.onLayer(f);
         var ours = false;
         for (blocks.tiled.items) |t| if (self.panes.byBlock(t.block)) |p| {
             p.rect = t.rect;
@@ -702,11 +709,22 @@ fn readLayout(self: *Daemon, wins: []const std.json.Value) !void {
     }
 }
 
-/// A floating layer of ours somewhere else: the user moved it, so its
-/// floats follow, and from now on its size is theirs.
-fn onLayerBounds(self: *Daemon, block: []const u8, bounds: rex.layout.Rect) void {
-    const p = self.panes.byBlock(block) orelse return;
+/// A floating layer of ours. The user minimized or restored it: its
+/// picker hides or shows to match. The user moved it: its floats follow,
+/// and from now on its size is theirs.
+fn onLayer(self: *Daemon, f: rex.layout.Floating) !void {
+    const p = self.panes.byBlock(f.block) orelse return;
+    const bounds = f.rect;
     const l = if (p.layer) |*l| l else return;
+    if (f.minimized != l.minimized and !self.rex_session.layerStateLanding()) {
+        l.minimized = f.minimized;
+        if (f.minimized and l.picker == .shown) {
+            var buf: [16]i64 = undefined;
+            try nvim.windows.hidePicker(self.nvim_session.client, self.groupWins(&l.group, &buf));
+        } else if (!f.minimized and l.picker == .hidden) {
+            try nvim.windows.unhidePicker(self.nvim_session.client);
+        }
+    }
     // a view from before Rex did what we asked
     if (l.bounds_asked > 0) return;
     if (self.sameBounds(bounds, l.bounds)) return;
@@ -729,13 +747,19 @@ fn reconcileLayers(self: *Daemon) !void {
         i -= 1;
         const p = &self.panes.list.items[i];
         const l = if (p.layer) |*l| l else continue;
+        if (l.picker != .shown and l.group.tops_len == 0) continue;
         const g = for (groups) |*g| {
             if (g.key == l.group.key) break g;
         } else {
-            // without an id Rex hasn't answered yet: the answer closes it
-            if (l.id) |*id| try self.rex_session.closeLayer(id);
-            if (p.closing == null) p.closing = .window_closed;
-            self.panes.remove(self.gpa, self.io, self.loop, i);
+            if (l.picker == .hidden) if (l.id) |*id| {
+                // kept to resume: minimized, its floats gone
+                if (!l.minimized) try self.rex_session.setLayerState(id, true);
+                l.minimized = true;
+                l.group.tops_len = 0;
+                l.fit = null;
+                continue;
+            };
+            try self.closeLayerPane(i);
             continue;
         };
         l.group = g.*;
@@ -749,7 +773,47 @@ fn reconcileLayers(self: *Daemon) !void {
         }
     }
     for (groups) |g| {
-        if (self.panes.byLayerKey(g.key) == null) try self.newLayer(g);
+        if (self.panes.byLayerKey(g.key) != null) continue;
+        if (self.unhidingPicker()) |p| try self.resumeLayer(p, g) else try self.newLayer(g);
+    }
+}
+
+/// Closes floating pane `i`'s layer and forgets it.
+fn closeLayerPane(self: *Daemon, i: usize) !void {
+    const p = &self.panes.list.items[i];
+    // without an id Rex hasn't answered yet: the answer closes it
+    if (p.layer.?.id) |*id| try self.rex_session.closeLayer(id);
+    if (p.closing == null) p.closing = .window_closed;
+    self.panes.remove(self.gpa, self.io, self.loop, i);
+}
+
+/// The floating pane of the picker fzf-lua is showing again.
+fn unhidingPicker(self: *const Daemon) ?*Pane {
+    for (self.panes.list.items) |*p| if (p.layer) |l| if (l.picker == .unhiding) return p;
+    return null;
+}
+
+/// The hidden picker's new floats go in its floating pane, restored.
+fn resumeLayer(self: *Daemon, p: *Pane, g: screen.FloatGroups.Group) !void {
+    const l = &p.layer.?;
+    l.group = g;
+    l.picker = .shown;
+    l.minimized = false;
+    if (l.id) |*id| try self.rex_session.setLayerState(id, false);
+    // its floats follow the pane as it was, not ask for another
+    l.settled = g.box;
+    // the picker takes focus as it shows
+    try self.rex_session.focus(p.rex_block);
+    try self.refit(p);
+}
+
+/// fzf-lua discarded its hidden picker: close its floating pane.
+fn onPickerGone(self: *Daemon) !void {
+    var i = self.panes.list.items.len;
+    while (i > 0) {
+        i -= 1;
+        const l = self.panes.list.items[i].layer orelse continue;
+        if (l.picker != .shown) try self.closeLayerPane(i);
     }
 }
 
@@ -827,6 +891,7 @@ fn newLayer(self: *Daemon, g: screen.FloatGroups.Group) !void {
     pane.layer.?.bounds_asked = 1;
     const pane_id = pane.id;
     const size = self.layerSize(bounds);
+    try nvim.windows.hookPickers(self.nvim_session.client);
 
     var id_buf: [16]u8 = undefined;
     const id = try std.fmt.bufPrint(&id_buf, "{d}", .{pane_id});
@@ -874,14 +939,20 @@ fn followLayer(self: *Daemon, p: *Pane) !?u32 {
     const col = std.math.clamp(at_col, 0, @as(i32, @intCast(grid1.width - w)));
     const g = l.group;
     if (std.mem.eql(i64, &g.box, &.{ row, col, w, h })) return null;
-    var wins: [16]i64 = undefined;
+    var buf: [16]i64 = undefined;
+    const wins = self.groupWins(&g, &buf);
+    if (wins.len == 0) return null;
+    return try nvim.windows.placeGroup(self.nvim_session.client, wins, row, col, w, h);
+}
+
+/// The windows of group `g`'s editor floats.
+fn groupWins(self: *const Daemon, g: *const screen.FloatGroups.Group, buf: *[16]i64) []i64 {
     var n: usize = 0;
     for (g.topGrids()) |top| if (self.grids.winOn(top)) |on| {
-        wins[n] = on.win;
+        buf[n] = on.win;
         n += 1;
     };
-    if (n == 0) return null;
-    return try nvim.windows.placeGroup(self.nvim_session.client, wins[0..n], row, col, w, h);
+    return buf[0..n];
 }
 
 /// The floating pane showing float `win`, if one does.

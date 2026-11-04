@@ -318,6 +318,69 @@ vim.fn.win_gettype = function(nr, ...)
   return t
 end
 
+-- fzf-lua can hide its picker, keeping fzf running for resume, instead of
+-- closing it: say so, so its floating pane is minimized, not closed
+local fzf_hooked = false
+local fzf_group = api.nvim_create_augroup('neorex_fzf', {})
+
+local function fzf_win()
+  if not package.loaded['fzf-lua'] then return end
+  local ok, w = pcall(require, 'fzf-lua.win')
+  if ok and type(w) == 'table' then return w end
+end
+
+--- A float group became a Rex floating pane: hook fzf-lua, once it's loaded.
+function M.hook_pickers()
+  if fzf_hooked then return end
+  local w = fzf_win()
+  if not w then return end
+  fzf_hooked = true
+  local hide, unhide, new = w.hide, w.unhide, w.new
+  local function gone()
+    api.nvim_clear_autocmds({ group = fzf_group })
+    vim.rpcnotify(chan, 'neorex_picker_gone')
+  end
+  rawset(w, 'hide', function(...)
+    local s = w.__SELF()
+    local win = s and not s:hidden() and s.fzf_winid
+    -- before its windows close, so the daemon still knows them
+    if win and api.nvim_win_is_valid(win) then vim.rpcnotify(chan, 'neorex_picker_hidden', win) end
+    local r = hide(...)
+    if win and s:hidden() then
+      api.nvim_create_autocmd('BufWipeout', { group = fzf_group, buffer = s._hidden_fzf_bufnr, once = true, callback = gone })
+    end
+    return r
+  end)
+  rawset(w, 'unhide', function(...)
+    local s = w.__SELF()
+    if s and s:hidden() then
+      api.nvim_clear_autocmds({ group = fzf_group })
+      vim.rpcnotify(chan, 'neorex_picker_unhidden')
+    end
+    return unhide(...)
+  end)
+  -- a new picker discards the hidden one, with autocommands off
+  rawset(w, 'new', function(...)
+    local s = w.__SELF()
+    if s and s:hidden() then gone() end
+    return new(...)
+  end)
+end
+
+--- The user minimized the Rex floating pane of floats `wins`: hide the
+--- picker in it, if it's fzf-lua's.
+function M.hide_picker(wins)
+  local w = fzf_win()
+  local s = w and w.__SELF()
+  if s and vim.tbl_contains(wins, s.fzf_winid) then w.hide() end
+end
+
+--- The user restored the Rex floating pane of the hidden picker.
+function M.unhide_picker()
+  local w = fzf_win()
+  if w then w.unhide() end
+end
+
 -- the layout node holding `win`: 'row' or 'col', and whether `win` is first
 local function placement(win)
   local p = parent_of(win)

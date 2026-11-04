@@ -10,7 +10,7 @@ const WebSocket = @import("WebSocket.zig");
 const Client = @This();
 
 pub const protocol = "rex.control.v1";
-pub const api_revision = 7;
+pub const api_revision = 9;
 
 io: std.Io,
 stream: net.Stream,

@@ -64,6 +64,16 @@ pub const Layer = struct {
     /// yet: views until then may show its bounds from before, which aren't
     /// the user's doing.
     bounds_asked: u8 = 0,
+    /// Minimized in Rex, as we last saw or asked.
+    minimized: bool = false,
+    /// Its picker, which fzf-lua can hide and show again in new floats.
+    picker: enum {
+        shown,
+        /// Hidden, its floats closed; the layer stays, minimized.
+        hidden,
+        /// Shown again: the next new group of floats is its.
+        unhiding,
+    } = .shown,
 };
 
 pub const Close = enum {

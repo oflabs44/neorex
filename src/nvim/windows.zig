@@ -50,6 +50,23 @@ pub fn placeGroup(nvim: *Nvim, tops: []const i64, row: i32, col: i32, w: u32, h:
     return id;
 }
 
+/// Hooks fzf-lua, if loaded, to report its picker hiding and unhiding.
+pub fn hookPickers(nvim: *Nvim) !void {
+    _ = try nvim.execLua("neorex.hook_pickers()", 0);
+}
+
+/// Hides the picker made of floats `wins`, if it's fzf-lua's.
+pub fn hidePicker(nvim: *Nvim, wins: []const i64) !void {
+    _ = try nvim.execLua("neorex.hide_picker(...)", 1);
+    try msgpack.writeArrayHeader(nvim.writer(), @intCast(wins.len));
+    for (wins) |w| try msgpack.writeInt(nvim.writer(), w);
+}
+
+/// Shows fzf-lua's hidden picker again.
+pub fn unhidePicker(nvim: *Nvim) !void {
+    _ = try nvim.execLua("neorex.unhide_picker()", 0);
+}
+
 /// Closes `win`, keeping unsaved changes in its buffer.
 pub fn close(nvim: *Nvim, win: i64) !void {
     _ = try nvim.execLua("neorex.close(...)", 1);
@@ -91,6 +108,12 @@ pub const Note = union(enum) {
     cmdheight: u32,
     /// Move Rex's focus this way, to any pane: `neorex.focus()`.
     focus_direction: Direction,
+    /// fzf-lua is hiding the picker with this float, keeping it to resume.
+    picker_hidden: i64,
+    /// fzf-lua is showing its hidden picker again, in new floats.
+    picker_unhidden,
+    /// fzf-lua's hidden picker is gone for good.
+    picker_gone,
 };
 
 pub const Direction = enum { left, right, up, down };
@@ -153,18 +176,30 @@ pub fn parseNote(method: []const u8, params: *msgpack.Decoder) !?Note {
         .cmdheight
     else if (std.mem.eql(u8, method, "neorex_focus_direction"))
         .focus_direction
+    else if (std.mem.eql(u8, method, "neorex_picker_hidden"))
+        .picker_hidden
+    else if (std.mem.eql(u8, method, "neorex_picker_unhidden"))
+        .picker_unhidden
+    else if (std.mem.eql(u8, method, "neorex_picker_gone"))
+        .picker_gone
     else
         return null;
     const want: u32 = switch (tag) {
         .split => 4,
         .resize => 3,
         .title, .fixed => 2,
+        .picker_unhidden, .picker_gone => 0,
         else => 1,
     };
     if (try msgpack.expectArray(params) < want) return error.BadMessage;
     // the notes that aren't about a window
-    if (tag == .cmdheight) return .{ .cmdheight = std.math.cast(u32, try msgpack.expectInt(params)) orelse return error.BadMessage };
-    if (tag == .focus_direction) return .{ .focus_direction = std.meta.stringToEnum(Direction, try msgpack.expectStr(params)) orelse return error.BadMessage };
+    switch (tag) {
+        .cmdheight => return .{ .cmdheight = std.math.cast(u32, try msgpack.expectInt(params)) orelse return error.BadMessage },
+        .focus_direction => return .{ .focus_direction = std.meta.stringToEnum(Direction, try msgpack.expectStr(params)) orelse return error.BadMessage },
+        .picker_unhidden => return .picker_unhidden,
+        .picker_gone => return .picker_gone,
+        else => {},
+    }
     const win = try msgpack.expectHandle(params);
     return switch (tag) {
         .current => .{ .current = win },
@@ -178,7 +213,8 @@ pub fn parseNote(method: []const u8, params: *msgpack.Decoder) !?Note {
             .cols = std.math.cast(i32, try msgpack.expectInt(params)) orelse return error.BadMessage,
             .rows = std.math.cast(i32, try msgpack.expectInt(params)) orelse return error.BadMessage,
         } },
-        .cmdheight, .focus_direction => unreachable,
+        .picker_hidden => .{ .picker_hidden = win },
+        .cmdheight, .focus_direction, .picker_unhidden, .picker_gone => unreachable,
         .split => .{ .split = .{
             .win = win,
             .side_by_side = try msgpack.expectBool(params),

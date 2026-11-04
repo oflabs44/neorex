@@ -11,12 +11,15 @@ pub const Rect = [4]f64;
 
 pub const Placed = struct { block: []const u8, rect: Rect };
 
+/// A floating layer: its first block, its bounds, and whether it's minimized.
+pub const Floating = struct { block: []const u8, rect: Rect, minimized: bool };
+
 /// A window's blocks. The block ids point into the JSON it was read from.
 pub const Window = struct {
     /// Every block in a tiled layer, and its rect.
     tiled: std.ArrayList(Placed) = .empty,
-    /// Each floating layer's first block, and the layer's bounds.
-    floating: std.ArrayList(Placed) = .empty,
+    /// Each floating layer's first block, its bounds and state.
+    floating: std.ArrayList(Floating) = .empty,
 
     pub fn deinit(self: *Window, gpa: Allocator) void {
         self.tiled.deinit(gpa);
@@ -79,13 +82,14 @@ fn blockAt(object: std.json.ObjectMap) ?Placed {
 
 // floating layers
 
-/// Adds a floating layer's first block, and the layer's bounds.
-fn readFloating(gpa: Allocator, layer: Value, out: *std.ArrayList(Placed)) Allocator.Error!void {
+/// Adds a floating layer's first block, its bounds and state.
+fn readFloating(gpa: Allocator, layer: Value, out: *std.ArrayList(Floating)) Allocator.Error!void {
     const bounds = asRect(Client.get(layer, "bounds")) orelse return;
     const blocks = Client.get(layer, "blocks") orelse return;
     if (blocks != .array or blocks.array.items.len == 0) return;
     const block = Client.getStr(blocks.array.items[0], "block_id") orelse return;
-    try out.append(gpa, .{ .block = block, .rect = bounds });
+    const minimized = std.mem.eql(u8, Client.getStr(layer, "state") orelse "", "minimized");
+    try out.append(gpa, .{ .block = block, .rect = bounds, .minimized = minimized });
 }
 
 // values
@@ -150,10 +154,10 @@ test "blocks nested in a tiled layout, with integer and float rects" {
     try testing.expectEqual(@as(usize, 0), r.window.floating.items.len);
 }
 
-test "a floating layer gives its first block and bounds" {
+test "a floating layer gives its first block, bounds and state" {
     var r: Read = try .init(
         \\{"layers": [
-        \\  {"kind": "floating", "bounds": [0.25, 0.25, 0.5, 0.5],
+        \\  {"kind": "floating", "bounds": [0.25, 0.25, 0.5, 0.5], "state": "minimized",
         \\   "blocks": [{"block_id": "first"}, {"block_id": "second"}]},
         \\  {"kind": "floating", "bounds": [0, 0, 1, 1], "blocks": []},
         \\  {"kind": "floating", "blocks": [{"block_id": "no-bounds"}]}
@@ -164,6 +168,7 @@ test "a floating layer gives its first block and bounds" {
     try testing.expectEqual(@as(usize, 1), floating.len);
     try testing.expectEqualStrings("first", floating[0].block);
     try testing.expectEqual(Rect{ 0.25, 0.25, 0.5, 0.5 }, floating[0].rect);
+    try testing.expect(floating[0].minimized);
     try testing.expectEqual(@as(usize, 0), r.window.tiled.items.len);
 }
 
