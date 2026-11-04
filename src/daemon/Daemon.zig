@@ -854,7 +854,9 @@ fn refit(self: *Daemon, p: *Pane) !void {
 /// its floats asked for, with the frame Rex draws inside them, so it covers
 /// nothing they kept clear of, such as the statusline under which-key. Too
 /// small to hold the frame and a cell, as a one-line notification is, it
-/// grows evenly around them.
+/// grows evenly around them. Grid 1 spans the whole window, other apps'
+/// panes too, so editor floats sit over the pane they opened from, where
+/// they would be if that pane were the whole editor.
 fn layerBounds(self: *const Daemon, g: screen.FloatGroups.Group) ?[4]f64 {
     const grid1 = self.grids.get(1) orelse return null;
     if (grid1.width == 0 or grid1.height == 0) return null;
@@ -867,9 +869,30 @@ fn layerBounds(self: *const Daemon, g: screen.FloatGroups.Group) ?[4]f64 {
     const h = @min(@as(f64, @floatFromInt(cells_h)) / sh, 1);
     const col = b[1] - @divFloor(cells_w - b[2], 2);
     const row = b[0] - @divFloor(cells_h - b[3], 2);
-    const x = std.math.clamp(@as(f64, @floatFromInt(col)) / sw, 0, 1 - w);
-    const y = std.math.clamp(@as(f64, @floatFromInt(row)) / sh, 0, 1 - h);
-    return .{ x, y, w, h };
+    const x = @as(f64, @floatFromInt(col)) / sw;
+    const y = @as(f64, @floatFromInt(row)) / sh;
+    const origin = if (self.focusedPane()) |p| p.rect orelse .{ 0, 0, 1, 1 } else .{ 0, 0, 1, 1 };
+    return .{ overPane(x, w, origin[0], origin[2]), overPane(y, h, origin[1], origin[3]), w, h };
+}
+
+/// Moves a span at `pos` of length `len` on the window to where its centre
+/// falls on the pane at `from` of length `size`, kept inside the pane if
+/// it fits, then inside the window.
+fn overPane(pos: f64, len: f64, from: f64, size: f64) f64 {
+    const mapped = from + (pos + len / 2) * size - len / 2;
+    const in_pane = std.math.clamp(mapped, from, @max(from, from + size - len));
+    return std.math.clamp(in_pane, 0, 1 - len);
+}
+
+test "editor floats sit over the pane they opened from" {
+    // a float at the editor's top left, in a pane on the window's right half
+    try std.testing.expectApproxEqAbs(0.5, overPane(0, 0.2, 0.5, 0.5), 1e-9);
+    // a centred float, centred in that pane
+    try std.testing.expectApproxEqAbs(0.65, overPane(0.4, 0.2, 0.5, 0.5), 1e-9);
+    // wider than the pane: kept inside the window
+    try std.testing.expectApproxEqAbs(0.2, overPane(0.1, 0.8, 0.5, 0.5), 1e-9);
+    // the pane is the whole window: unchanged
+    try std.testing.expectApproxEqAbs(0.3, overPane(0.3, 0.2, 0, 1), 1e-9);
 }
 
 /// The terminal size, cols x rows, inside a floating pane at `bounds`: its
